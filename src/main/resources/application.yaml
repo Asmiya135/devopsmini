@@ -17,4 +17,4 @@ ollama:
   model: codellama:7b
 
 github:
-  token: ${GITHUB_TOKEN}
+  token: ${GITHUB_TOKEN:dummy-token-for-tests}
