@@ -1,0 +1,110 @@
+---
+# ──────────────────────────────────────────────────────────────
+# Ansible Deployment Playbook — DevOps Review Platform
+#
+# Usage:
+#   ansible-playbook ansible/deploy.yml \
+#     -i ansible/inventory.ini \
+#     -e "image_tag=42" \
+#     -e "github_token=ghp_xxx" \
+#     -e "sonar_token=sqp_xxx"
+# ──────────────────────────────────────────────────────────────
+- name: Deploy DevOps Review Platform
+  hosts: deploy_servers
+  become: yes
+
+  vars:
+    app_dir: /opt/devops-review
+    image_tag: "{{ image_tag | default('latest') }}"
+    backend_image: "devopsuser/devops-review-backend:{{ image_tag }}"
+    frontend_image: "devopsuser/devops-review-frontend:{{ image_tag }}"
+
+  tasks:
+
+    # ── Pre-flight ──────────────────────────────────────────────
+    - name: Ensure app directory exists
+      file:
+        path: "{{ app_dir }}"
+        state: directory
+        mode: '0750'
+        owner: root
+
+    - name: Install docker-compose-plugin (if missing)
+      package:
+        name: docker-compose-plugin
+        state: present
+      ignore_errors: yes
+
+    # ── Copy configuration ──────────────────────────────────────
+    - name: Copy compose.yaml to server
+      copy:
+        src: "{{ playbook_dir }}/../compose.yaml"
+        dest: "{{ app_dir }}/compose.yaml"
+        mode: '0640'
+
+    - name: Write .env file with secrets
+      copy:
+        dest: "{{ app_dir }}/.env"
+        mode: '0600'
+        content: |
+          GITHUB_TOKEN={{ github_token | default('') }}
+          SONAR_TOKEN={{ sonar_token | default('') }}
+          BACKEND_IMAGE={{ backend_image }}
+          FRONTEND_IMAGE={{ frontend_image }}
+      no_log: true
+
+    # ── Pull latest images ──────────────────────────────────────
+    - name: Pull backend image
+      community.docker.docker_image:
+        name: "{{ backend_image }}"
+        source: pull
+        force_source: yes
+
+    - name: Pull frontend image
+      community.docker.docker_image:
+        name: "{{ frontend_image }}"
+        source: pull
+        force_source: yes
+
+    # ── Deploy via Docker Compose ───────────────────────────────
+    - name: Bring down existing stack
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_dir }}"
+        state: absent
+      ignore_errors: yes
+
+    - name: Deploy new stack
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_dir }}"
+        state: present
+        pull: never
+      environment:
+        GITHUB_TOKEN: "{{ github_token | default('') }}"
+        SONAR_TOKEN: "{{ sonar_token | default('') }}"
+
+    # ── Health checks ───────────────────────────────────────────
+    - name: Wait for backend to be healthy
+      wait_for:
+        host: localhost
+        port: 8080
+        delay: 10
+        timeout: 90
+        state: started
+
+    - name: Wait for frontend to be reachable
+      wait_for:
+        host: localhost
+        port: 3000
+        delay: 5
+        timeout: 60
+        state: started
+
+    # ── Summary ─────────────────────────────────────────────────
+    - name: Deployment complete
+      debug:
+        msg:
+          - "✓ Backend  → http://localhost:8080"
+          - "✓ Frontend → http://localhost:3000"
+          - "✓ SonarQube → http://localhost:9000"
+          - "✓ Jenkins  → http://localhost:8081"
+          - "Image tag: {{ image_tag }}"
